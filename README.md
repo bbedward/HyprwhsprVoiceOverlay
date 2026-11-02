@@ -66,6 +66,9 @@ times a second.
 | Astral: Colors | Palette (Theme, Theme duo, Theme primary, Astral, Ember, Custom) + three custom colors |
 | Astral: Performance | Glow quality (Full / Soft / Minimal), Frame rate cap |
 
+Sections are collapsible: click a section header to open or close it. Only *Layout &
+visibility* starts open, and the widget remembers which sections you left open.
+
 Theme colors follow your DankMaterialShell palette and update when the wallpaper or theme
 changes.
 
