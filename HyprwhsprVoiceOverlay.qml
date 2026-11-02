@@ -1,9 +1,11 @@
 import QtQuick
+import Qt.labs.folderlistmodel
 import Quickshell
 import Quickshell.Io
 import qs.Common
 import qs.Widgets
 import qs.Modules.Plugins
+import "styles"
 
 DesktopPluginComponent {
     id: root
@@ -11,52 +13,43 @@ DesktopPluginComponent {
     minWidth: 180
     minHeight: 70
 
-    // ── Settings (reactive, mirrored from pluginData) ────────────────
-    readonly property int barCount: Math.max(6, Math.min(48, pluginData.barCount ?? 24))
-    readonly property real sensitivity: (pluginData.sensitivity ?? 200) / 100
-    readonly property real responseCurve: 0.45
-    readonly property bool showIcon: pluginData.showIcon ?? true
-    readonly property bool showBackground: pluginData.showBackground ?? false
-    readonly property string colorMode: pluginData.colorMode ?? "primary"
-    readonly property color customColor: pluginData.customColor ?? Theme.primary
-    // What to show when hyprwhspr is NOT recording:
-    //   "dim"    – faint placeholder (bars at rest + outline) so the widget stays
-    //              visible and resizable without having to start dictation
-    //   "hidden" – fully transparent (pure overlay; only appears while recording)
-    readonly property string idleBehavior: pluginData.idleBehavior ?? "dim"
-    readonly property real idleOpacity: Math.max(0, Math.min(1, (pluginData.idleOpacity ?? 40) / 100))
-    // Overall opacity of the equalizer while recording.
-    readonly property real activeOpacity: Math.max(0.1, Math.min(1, (pluginData.activeOpacity ?? 100) / 100))
-    readonly property real motionSpeed: Math.max(0.25, Math.min(2.5, (pluginData.motionSpeed ?? 100) / 100))
-    // Bars swell toward the center (classic voice-assistant silhouette).
-    readonly property bool envelopeShape: pluginData.envelopeShape ?? true
-
-    readonly property bool active: root.recording || root.smooth > 0.002
-    readonly property bool idleVisible: !active && root.idleBehavior === "dim"
-
-    readonly property color barColor: root.colorMode === "custom" ? root.customColor
-        : root.colorMode === "error" ? Theme.error
-        : root.colorMode === "secondary" ? Theme.secondary
-        : Theme.primary
-
-    // Per-bar color: solid for most modes; "duo" sweeps primary → secondary
-    // across the row.
-    function barColorAt(i) {
-        if (root.colorMode !== "duo")
-            return root.barColor
-        var t = root.barCount > 1 ? i / (root.barCount - 1) : 0
-        var a = Theme.primary
-        var b = Theme.secondary
-        return Qt.rgba(a.r + (b.r - a.r) * t, a.g + (b.g - a.g) * t, a.b + (b.b - a.b) * t, 1)
+    // ── Settings shared by every style ───────────────────────────────
+    function num(key, def, lo, hi) {
+        var v = Number(pluginData[key] ?? def)
+        if (!isFinite(v))
+            v = def
+        return Math.max(lo, Math.min(hi, v))
     }
 
+    // "equalizer" (mirrored bars) or "astral" (stardust over a planet horizon)
+    readonly property string style: pluginData.style === "astral" ? "astral" : "equalizer"
+    // What to show when hyprwhspr is NOT recording:
+    //   "dim"    – faint placeholder so the widget stays visible and resizable
+    //              without having to start dictation
+    //   "hidden" – fully transparent (pure overlay; only appears while recording)
+    readonly property string idleBehavior: pluginData.idleBehavior ?? "dim"
+    readonly property real idleOpacity: num("idleOpacity", 40, 10, 100) / 100
+    readonly property real activeOpacity: num("activeOpacity", 100, 10, 100) / 100
+    readonly property bool showIcon: pluginData.showIcon ?? true
+    readonly property bool showBackground: pluginData.showBackground ?? false
+    readonly property string appearance: pluginData.appearance ?? "auto"
+    readonly property bool lightMode: appearance === "light" || (appearance === "auto" && SessionData.isLightMode)
+
+    readonly property var visual: styleLoader.item
+    readonly property bool active: root.visual ? root.visual.active : false
+    readonly property real smooth: root.visual ? root.visual.smooth : 0
+    readonly property color accent: root.visual ? root.visual.accent : Theme.primary
+    readonly property bool idleVisible: !root.active && root.idleBehavior === "dim"
+
     // ── Size from settings sliders ───────────────────────────────────
-    // Desktop-widget size is stored per-monitor in the instance's "positions".
-    // The Width/Height sliders write widthPx/heightPx into the instance config;
-    // here we mirror those into the saved size so the slider resizes the widget
-    // live (no right-click-drag needed).
+    // Desktop-widget size is stored per-monitor. Current DMS keeps it in
+    // SessionData.desktopWidgetInstancePositions; older releases kept it in the
+    // instance's "positions" and updated it through SettingsData. The
+    // Width/Height sliders write widthPx/heightPx into the instance config and
+    // are mirrored into the saved size, so they resize the widget live.
     readonly property int cfgWidth: Math.round(pluginData.widthPx ?? 0)
     readonly property int cfgHeight: Math.round(pluginData.heightPx ?? 0)
+    readonly property bool sessionPositions: typeof SessionData.updateDesktopWidgetInstancePosition === "function"
 
     onCfgWidthChanged: if (root.cfgWidth > 0) sizeApplyTimer.restart()
     onCfgHeightChanged: if (root.cfgHeight > 0) sizeApplyTimer.restart()
@@ -67,21 +60,31 @@ DesktopPluginComponent {
         onTriggered: root.applyConfiguredSize()
     }
 
+    function storedPositions() {
+        if (root.sessionPositions)
+            return (SessionData.desktopWidgetInstancePositions || {})[root.instanceId] || {}
+        return (root.instanceData && root.instanceData.positions) ? root.instanceData.positions : {}
+    }
+
     function applyConfiguredSize() {
         if (!root.instanceId || root.cfgWidth <= 0 || root.cfgHeight <= 0)
             return
-        var positions = (root.instanceData && root.instanceData.positions) ? root.instanceData.positions : {}
-        var keys = Object.keys(positions)
+        var positions = root.storedPositions()
+        var keys = Object.keys(positions).filter(k => k.charAt(0) !== "_")
         if (keys.length === 0)
             keys = [""]
         for (var i = 0; i < keys.length; i++) {
             var cur = positions[keys[i]] || {}
             if (cur.width === root.cfgWidth && cur.height === root.cfgHeight)
                 continue
-            SettingsData.updateDesktopWidgetInstancePosition(root.instanceId, keys[i], {
+            var update = {
                 "width": root.cfgWidth,
                 "height": root.cfgHeight
-            })
+            }
+            if (root.sessionPositions)
+                SessionData.updateDesktopWidgetInstancePosition(root.instanceId, keys[i], update)
+            else
+                SettingsData.updateDesktopWidgetInstancePosition(root.instanceId, keys[i], update)
         }
     }
 
@@ -90,10 +93,10 @@ DesktopPluginComponent {
     function initSizeFromCurrent() {
         if (!root.instanceId || (pluginData.widthPx ?? 0) > 0)
             return
-        var positions = (root.instanceData && root.instanceData.positions) ? root.instanceData.positions : {}
+        var positions = root.storedPositions()
         var w = 0, h = 0
         for (var k in positions) {
-            if (positions[k] && positions[k].width) {
+            if (k.charAt(0) !== "_" && positions[k] && positions[k].width) {
                 w = positions[k].width
                 h = positions[k].height
                 break
@@ -110,141 +113,83 @@ DesktopPluginComponent {
     }
 
     Component.onCompleted: {
-        root.rebuildBars()
         Qt.callLater(root.initSizeFromCurrent)
+        root.rewatchRuntime()
     }
 
-    // ── Runtime state ────────────────────────────────────────────────
-    property bool recording: false
+    // ── hyprwhspr state ──────────────────────────────────────────────
+    // hyprwhspr creates recording_status (and writes audio_level every 100 ms)
+    // in $XDG_RUNTIME_DIR/hyprwhspr only while recording. Directory watchers
+    // (inotify) report it appearing and disappearing, so nothing polls while
+    // idle; audio_level is read in-process, and only while recording. Older
+    // hyprwhspr releases used ~/.config/hyprwhspr, which is watched as well
+    // (the compatibility symlinks it holds dangle while idle and aren't listed).
+    readonly property string runtimeBase: Quickshell.env("XDG_RUNTIME_DIR") || ""
+    readonly property string runtimeDir: runtimeBase ? runtimeBase + "/hyprwhspr" : ""
+    readonly property string legacyDir: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/hyprwhspr"
+
+    readonly property bool runtimeRecording: runtimeStatus.count > 0
+    readonly property bool legacyRecording: legacyStatus.count > 0
+    readonly property bool recording: runtimeRecording || legacyRecording
     property real level: 0.0
-    property real smooth: 0.0
-    property real phase: 0.0
 
-    onActiveChanged: if (!active) root.phase = 0
+    onRecordingChanged: if (!root.recording) root.level = 0
 
-    // Per-bar constants, rebuilt when the bar count or envelope changes:
-    // envelope weight plus randomized wave phases/frequencies so the motion
-    // looks organic instead of a marching sine.
-    property var _env: []
-    property var _rnd: []
-
-    onBarCountChanged: rebuildBars()
-    onEnvelopeShapeChanged: rebuildBars()
-
-    function rebuildBars() {
-        var env = [], rnd = []
-        for (var i = 0; i < root.barCount; i++) {
-            var t = (i + 0.5) / root.barCount
-            env.push(root.envelopeShape
-                ? 0.30 + 0.70 * Math.pow(Math.sin(Math.PI * t), 1.5)
-                : 1)
-            rnd.push({
-                "p1": Math.random() * 6.283,
-                "p2": Math.random() * 6.283,
-                "s1": 5.5 + Math.random() * 2.5,
-                "s2": 9.0 + Math.random() * 4.0
-            })
-        }
-        root._env = env
-        root._rnd = rnd
+    FolderListModel {
+        id: runtimeStatus
+        nameFilters: ["recording_status"]
+        showDirs: false
+        showHidden: true
     }
 
-    // ── State + level monitor (same hyprwhspr IPC files as the bar widget) ──
-    // All shell builtins (test/read/printf + read-based sleep on a pipe), so the
-    // steady state forks no processes at all — v1 spawned cat+sleep ~28×/s.
-    // While idle it prints a single "I" on the transition and then stays
-    // silent, so the QML side is fully quiescent between recordings.
-    Process {
-        id: monitor
-        running: true
-        command: ["bash", "-c",
-            'D="${XDG_CONFIG_HOME:-$HOME/.config}/hyprwhspr"\n'
-            + 'exec 9<> <(:)\n'
-            + 'snore() { read -t "$1" -u 9 2>/dev/null || :; }\n'
-            + 'prev=""\n'
-            + 'while :; do\n'
-            + '  if [ -e "$D/recording_status" ]; then\n'
-            + '    L=0\n'
-            + '    { IFS= read -r L < "$D/audio_level"; } 2>/dev/null\n'
-            + '    printf "R %s\\n" "${L:-0}"\n'
-            + '    prev=R\n'
-            + '    snore 0.08\n'
-            + '  else\n'
-            + '    if [ "$prev" != I ]; then printf "I\\n"; prev=I; fi\n'
-            + '    snore 0.35\n'
-            + '  fi\n'
-            + 'done\n']
-        stdout: SplitParser {
-            onRead: line => root.onMonitorLine(line)
-        }
-        onExited: restartTimer.start()
+    // A directory watcher misses files if its directory is created (or
+    // recreated by a hyprwhspr restart) after it started, so re-arm it
+    // whenever the hyprwhspr directory appears or disappears.
+    FolderListModel {
+        folder: root.runtimeBase ? "file://" + root.runtimeBase : ""
+        nameFilters: ["hyprwhspr"]
+        showFiles: false
+        showDirs: true
+        showHidden: true
+        onCountChanged: root.rewatchRuntime()
+    }
+
+    function rewatchRuntime() {
+        runtimeStatus.folder = ""
+        if (root.runtimeDir)
+            Qt.callLater(() => runtimeStatus.folder = "file://" + root.runtimeDir)
+    }
+
+    FolderListModel {
+        id: legacyStatus
+        folder: "file://" + root.legacyDir
+        nameFilters: ["recording_status"]
+        showDirs: false
+        showHidden: true
+    }
+
+    FileView {
+        id: levelFile
+        path: root.recording ? (root.runtimeRecording ? root.runtimeDir : root.legacyDir) + "/audio_level" : ""
+        blockLoading: true
+        printErrors: false
     }
 
     Timer {
-        id: restartTimer
-        interval: 1500
-        onTriggered: monitor.running = true
-    }
-
-    function onMonitorLine(line) {
-        var s = (line || "").trim()
-        if (s.length === 0)
-            return
-        if (s.charAt(0) === "R") {
-            root.recording = true
-            var v = parseFloat(s.substring(2))
+        interval: 60
+        repeat: true
+        running: root.recording
+        onTriggered: {
+            levelFile.reload()
+            var v = parseFloat(levelFile.text())
             root.level = isNaN(v) ? 0 : Math.max(0, Math.min(1, v))
-        } else {
-            root.recording = false
-            root.level = 0
         }
     }
-
-    // Frame-synced, dt-correct animation: runs only while active, pauses with
-    // the window, and replaces v1's fixed 16 ms Timer + per-bar Behavior
-    // animations (2 animation controllers per bar) with one imperative pass.
-    FrameAnimation {
-        running: root.active
-        onTriggered: root.step(Math.min(frameTime, 0.05))
-    }
-
-    function step(dt) {
-        var boosted = Math.min(1, root.level * root.sensitivity)
-        var target = Math.pow(boosted, root.responseCurve)
-        // Exponential smoothing with real time constants: fast attack, slow
-        // release, independent of frame rate.
-        var tau = target > root.smooth ? 0.05 : 0.18
-        root.smooth += (target - root.smooth) * (1 - Math.exp(-dt / tau))
-        if (!root.recording && root.smooth < 0.002)
-            root.smooth = 0
-        root.phase += dt * root.motionSpeed
-
-        var n = eqRepeater.count
-        for (var i = 0; i < n; i++) {
-            var bar = eqRepeater.itemAt(i)
-            var r = root._rnd[i]
-            if (!bar || !r)
-                continue
-            // Two incommensurate sines per bar → organic shimmer, no visible loop.
-            var w = 0.34
-                + 0.42 * (0.5 + 0.5 * Math.sin(root.phase * r.s1 + r.p1))
-                + 0.24 * (0.5 + 0.5 * Math.sin(root.phase * r.s2 + r.p2))
-            bar.mag = Math.min(1, root.smooth * (root._env[i] || 1) * w)
-        }
-    }
-
-    // Geometry derived from the user-resizable widget area.
-    readonly property real maxBarH: root.height * 0.78
-    readonly property real gap: Math.max(2, root.width * 0.012)
-    readonly property real barW: Math.max(2.5, (root.width * 0.92 - gap * (barCount - 1)) / barCount)
-    readonly property real eqLeft: (root.width - (barCount * barW + (barCount - 1) * gap)) / 2
 
     // ── Visuals ──────────────────────────────────────────────────────
-    // Full opacity while recording; a faint placeholder when idle (so the
-    // widget can be selected/resized) unless idleBehavior is "hidden".
     opacity: root.active ? root.activeOpacity : (root.idleBehavior === "hidden" ? 0 : root.idleOpacity)
     Behavior on opacity {
-        NumberAnimation { duration: 350; easing.type: Easing.InOutQuad }
+        NumberAnimation { duration: 200; easing.type: Easing.InOutQuad }
     }
 
     // Backing panel: shown when the user enabled it, OR as an outline hint in
@@ -258,35 +203,34 @@ DesktopPluginComponent {
         border.width: 1
         border.color: root.showBackground
             ? Theme.withAlpha(Theme.outline, 0.25)
-            : Theme.withAlpha(root.barColor, 0.35)
+            : Theme.withAlpha(root.accent, 0.35)
     }
 
-    // Fixed-size container (no Row): bars position themselves, so per-frame
-    // height changes don't trigger a layout pass.
-    Item {
-        id: eqArea
+    Loader {
+        id: styleLoader
         anchors.fill: parent
-        scale: root.active ? 1 : 0.9
-        transformOrigin: Item.Center
-        Behavior on scale {
-            NumberAnimation { duration: 300; easing.type: Easing.OutBack }
-        }
+        sourceComponent: root.style === "astral" ? astralStyle : equalizerStyle
+    }
 
-        Repeater {
-            id: eqRepeater
-            model: root.barCount
-            Rectangle {
-                id: bar
-                property real mag: 0
-                readonly property color base: root.barColorAt(index)
-                x: root.eqLeft + index * (root.barW + root.gap)
-                anchors.verticalCenter: parent.verticalCenter
-                width: root.barW
-                radius: root.barW / 2
-                height: Math.max(root.barW, bar.mag * root.maxBarH)
-                opacity: 0.55 + 0.45 * bar.mag
-                color: bar.base
-            }
+    Component {
+        id: equalizerStyle
+        EqualizerStyle {
+            pluginData: root.pluginData
+            recording: root.recording
+            level: root.level
+            idleDim: root.idleBehavior === "dim"
+        }
+    }
+
+    Component {
+        id: astralStyle
+        AstralStyle {
+            pluginData: root.pluginData
+            recording: root.recording
+            level: root.level
+            idleDim: root.idleBehavior === "dim"
+            lightMode: root.lightMode
+            maxFps: root.num("maxFps", 60, 15, 240)
         }
     }
 
@@ -304,7 +248,7 @@ DesktopPluginComponent {
             width: 20 + 14 * root.smooth
             height: width
             radius: width / 2
-            color: root.barColor
+            color: root.accent
             opacity: 0.16 * root.smooth
         }
         Rectangle {
@@ -314,13 +258,13 @@ DesktopPluginComponent {
             radius: width / 2
             color: "transparent"
             border.width: 1
-            border.color: Theme.withAlpha(root.barColor, root.active ? 0.55 : 0.25)
+            border.color: Theme.withAlpha(root.accent, root.active ? 0.55 : 0.25)
         }
         DankIcon {
             anchors.centerIn: parent
             name: root.active ? "mic" : "mic_off"
             size: 15
-            color: root.active ? root.barColor : Theme.withAlpha(root.barColor, 0.7)
+            color: root.active ? root.accent : Theme.withAlpha(root.accent, 0.7)
         }
     }
 }

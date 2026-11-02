@@ -1,8 +1,8 @@
 {
   "id": "hyprwhsprVoiceOverlay",
   "name": "Hyprwhspr Voice Overlay",
-  "description": "On-screen / desktop voice visualizer for hyprwhspr. A large mirrored equalizer that fades in only while hyprwhspr is recording, driven by the live microphone level. Can be shown on the desktop and the overview overlay.",
-  "version": "1.0.0",
+  "description": "Desktop voice visualizer for hyprwhspr that appears only while hyprwhspr is recording. Two styles: a mirrored equalizer, or Astral, a ribbon of stardust over a planet horizon with drifting motes and fleeting constellations.",
+  "version": "2.0.0",
   "author": "luciano",
   "license": "MIT",
   "icon": "graphic_eq",
@@ -10,8 +10,8 @@
   "capabilities": ["desktop-widget"],
   "component": "./HyprwhsprVoiceOverlay.qml",
   "settings": "./HyprwhsprVoiceOverlaySettings.qml",
-  "compositors": ["niri", "hyprland"],
+  "compositors": ["any"],
   "requires": ["hyprwhspr"],
-  "requires_dms": ">=1.2.0",
-  "permissions": ["settings_read", "settings_write", "process"]
+  "requires_dms": ">=1.5.0",
+  "permissions": ["settings_read", "settings_write"]
 }
